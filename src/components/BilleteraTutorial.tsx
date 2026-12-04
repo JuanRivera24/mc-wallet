@@ -24,22 +24,27 @@ export default function BilleteraTutorial() {
     {
       target: null,
       title: "Tu Banco Personal 🏦",
-      text: "Bienvenido a tu Billetera. Aquí tu dinero cobra vida. No es solo un registro, es un motor financiero real donde el dinero se mueve de un lado a otro. Vamos a ver cómo funciona.",
+      text: "Bienvenido a tu Billetera. Aquí tu dinero cobra vida: no es solo un registro, es un motor financiero real donde el saldo se mueve entre cuentas, bolsillos y metas. Vamos a ver cómo funciona.",
     },
     {
       target: "wallet-dashboard",
       title: "Tu Cash Disponible 💵",
-      text: "El corazón de todo. Este número es el dinero líquido que tienes en el bolsillo HOY. Si registras un Gasto, baja. Si registras un Ingreso, sube. Con el ojo (👁️) puedes ocultar tus saldos como en Nequi.",
+      text: "El corazón de todo: el dinero líquido que tienes disponible HOY. Con el lápiz (✏️) puedes renombrarlo (ej. BBVA o Efectivo) y con el ojo (👁️) censuras tus saldos; ambos ajustes quedan guardados en memoria.",
     },
     {
       target: "wallet-import-btn",
-      title: "¡Magia Pura! 📥",
-      text: "La función estrella: 'Traer Nómina'. Toca este botón para que la app sume tus turnos, BigVentas, Primas y reste deducciones, e inyecte ese total exacto a tu Cash Disponible en un solo clic.",
+      title: "Nómina, Flujo y Gráficas 📊",
+      text: "Con '📥 Traer Nómina' sumas turnos, BigVentas y Primas en un clic. Justo debajo tienes '📊 Estadísticas' con diagramas y diagnóstico, y en el título del Flujo (▾) puedes cambiar la vista entre Semana, Mes, Trimestre, Semestre o Año.",
+    },
+    {
+      target: "wallet-pockets",
+      title: "Bolsillos Libres 👛",
+      text: "Separa tu plata por medios como Efectivo o Nequi y mantén presionado para reordenarlos. Al dar '+ CARGAR' puedes mover dinero desde tu Disponible o agregar un 'Nuevo Fondo' en mano sin tocar tu saldo principal.",
     },
     {
       target: "wallet-goals",
-      title: "Bolsillos (Ahorros) 🎯",
-      text: "Cuando abonas a una Meta, ese dinero SALE de tu Cash Disponible y se guarda aquí. Si cumples o cancelas la meta, ¡el dinero regresa automáticamente a tu saldo principal!",
+      title: "Metas de Ahorro 🎯",
+      text: "Cuando abonas a una Meta con objetivo fijo, ese dinero se aparta de tu Disponible. Si cumples la meta o decides liquidarla, ¡el ahorro regresa automáticamente a tu saldo principal!",
     },
     {
       target: "wallet-debts",
@@ -48,13 +53,13 @@ export default function BilleteraTutorial() {
     },
     {
       target: "wallet-ledger",
-      title: "Regla de 24 Horas ⏳",
-      text: "El Libro Contable guarda todo. Si te equivocas, puedes deshacer el movimiento haciendo clic en él, pero ¡OJO! Solo tienes 24 horas. Después, el registro se sella por seguridad.",
+      title: "Libro Contable y Fijos 🔁",
+      text: "Todo queda auditado con bloqueo de 24 horas para deshacer errores. Con el botón '🔁 Fijos' puedes revisar y cancelar tus suscripciones automáticas, y al registrar movimientos puedes crear o editar categorías con '✏️'.",
     },
     {
       target: null,
       title: "¡Estás al mando! 🚀",
-      text: "Ahora tienes el control total de cada centavo que ganas y gastas en el trabajo. ¡A meterle ficha y ver crecer esos saldos!",
+      text: "Ahora tienes el control total de cada peso que ganas, apartas y gastas en el trabajo. ¡A meterle ficha y ver crecer esos saldos!",
     }
   ];
 
