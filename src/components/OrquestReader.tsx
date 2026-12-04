@@ -101,10 +101,17 @@ export default function OrquestReader() {
       setOcrStatus("Calculando nómina real...");
 
       const finalExtractedShifts: any[] = [];
-      const currentYear = new Date().getFullYear();
+      const now = new Date();
+      const currentYear = now.getFullYear();
+      const currentMonth = now.getMonth();
 
       let runningMonth = selectedMonth;
       let runningYear = currentYear;
+
+      // Ajuste automático si cruza cambio de año (diciembre <-> enero)
+      if (currentMonth === 11 && selectedMonth === 0) runningYear = currentYear + 1;
+      if (currentMonth === 0 && selectedMonth === 11) runningYear = currentYear - 1;
+
       let lastDay: number | null = null;
 
       for (const shift of data.shifts) {
@@ -128,6 +135,14 @@ export default function OrquestReader() {
           }
         }
         lastDay = dayNum;
+
+        // Validación preventiva de fechas imposibles según el mes elegido
+        const checkDate = new Date(runningYear, runningMonth, dayNum);
+        if (checkDate.getMonth() !== runningMonth || checkDate.getDate() !== dayNum) {
+          throw new Error(
+            `El día ${dayNum} no existe en ${mesesFull[runningMonth]}. Revisa el mes seleccionado arriba.`
+          );
+        }
 
         const paddedMonth = String(runningMonth + 1).padStart(2, "0");
         const paddedDay = String(dayNum).padStart(2, "0");
@@ -358,6 +373,19 @@ export default function OrquestReader() {
     }
   };
 
+  // Helpers visuales para confirmar el mes exacto antes de guardar
+  const formatReadableDate = (dateStr: string) => {
+    const [y, m, d] = dateStr.split("-").map(Number);
+    return `${d} de ${mesesFull[m - 1]} ${y}`;
+  };
+
+  const isSuspiciousMonth = (() => {
+    if (newShiftsToSave.length === 0) return false;
+    const now = new Date();
+    const firstDay = parseInt(newShiftsToSave[0].date.split("-")[2], 10);
+    return firstDay >= 25 && now.getDate() <= 10 && selectedMonth === now.getMonth();
+  })();
+
   return (
     <div className="relative w-full text-zinc-800 dark:text-zinc-100 space-y-5">
       <button
@@ -377,19 +405,31 @@ export default function OrquestReader() {
             Exportar Horario IA
           </h4>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1 max-w-xs mx-auto">
-            Configura el mes base y sube tu captura de Orquest.      Esta sección se encuentra en una versión temprana, si al procesar, aparece algún error, presiona nuevamente procesar.
+            Configura el mes base y sube tu captura de Orquest. Esta sección se encuentra en una versión temprana, si al procesar, aparece algún error, presiona nuevamente procesar.
           </p>
         </header>
 
+        {/* Selector de Mes con Iluminación Destacada */}
         <div className="text-left max-w-xs mx-auto">
-          <label className="text-[10px] font-black text-zinc-400 dark:text-zinc-500 uppercase tracking-widest ml-2 italic">
-            Mes del primer turno de la imagen
+          <label className="flex items-center gap-2 text-[10px] font-black text-zinc-500 dark:text-zinc-400 uppercase tracking-widest ml-2 italic">
+            <span>Mes del primer turno de la imagen</span>
+            <span
+              className={`w-2 h-2 rounded-full animate-pulse ${
+                themeColor === "blue"
+                  ? "bg-blue-500 shadow-[0_0_8px_rgba(59,130,246,0.8)]"
+                  : "bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.8)]"
+              }`}
+            />
           </label>
           <div className="relative mt-1">
             <select
               value={selectedMonth}
               onChange={(e) => setSelectedMonth(parseInt(e.target.value))}
-              className="w-full p-3.5 bg-zinc-50 dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800/80 rounded-2xl font-bold text-xs uppercase tracking-wider text-zinc-700 dark:text-zinc-200 outline-none cursor-pointer transition-all hover:border-zinc-300 dark:hover:border-zinc-700 focus:border-zinc-400"
+              className={`w-full p-3.5 bg-zinc-50 dark:bg-zinc-900 border rounded-2xl font-bold text-xs uppercase tracking-wider text-zinc-700 dark:text-zinc-200 outline-none cursor-pointer transition-all ${
+                themeColor === "blue"
+                  ? "border-blue-500/40 shadow-[0_0_15px_rgba(59,130,246,0.12)] focus:border-blue-500"
+                  : "border-red-500/40 shadow-[0_0_15px_rgba(239,68,68,0.12)] focus:border-red-500"
+              }`}
             >
               {mesesFull.map((mes, idx) => (
                 <option key={idx} value={idx} className="bg-white dark:bg-zinc-900 text-zinc-800 dark:text-zinc-200 font-bold">
@@ -504,6 +544,20 @@ export default function OrquestReader() {
               <div>
                 <h3 className="font-black text-xl leading-tight text-zinc-900 dark:text-zinc-100">Conflicto de Fechas</h3>
                 <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1 font-medium">Revisa lo que vas a guardar vs lo que se borrará.</p>
+
+                {newShiftsToSave.length > 0 && (
+                  <div className="mt-2 space-y-2">
+                    <div className="inline-block px-3 py-1 rounded-full bg-zinc-100 dark:bg-zinc-800 text-[10px] font-black text-zinc-700 dark:text-zinc-200">
+                      📅 {formatReadableDate(newShiftsToSave[0].date)} → {formatReadableDate(newShiftsToSave[newShiftsToSave.length - 1].date)}
+                    </div>
+
+                    {isSuspiciousMonth && (
+                      <p className="text-[10px] font-bold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-xl p-2">
+                        ⚠️ La imagen empieza en día {parseInt(newShiftsToSave[0].date.split("-")[2], 10)} y elegiste {mesesFull[selectedMonth]}. Si ese día era del mes pasado, cancela y cámbialo arriba.
+                      </p>
+                    )}
+                  </div>
+                )}
                 
                 <div className="flex gap-2 mt-4 h-36">
                   <div className="flex-1 bg-green-50/50 dark:bg-green-950/20 border border-green-100 dark:border-green-900/50 rounded-xl p-2 flex flex-col">
@@ -569,6 +623,20 @@ export default function OrquestReader() {
               <div>
                 <h3 className="font-black text-xl leading-tight text-zinc-900 dark:text-zinc-100">Revisar Carga</h3>
                 <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-2 font-medium">La IA extrajo <span className="font-bold text-zinc-800 dark:text-zinc-200">{newShiftsToSave.length} turnos</span> nuevos. Confirma para guardarlos:</p>
+
+                {newShiftsToSave.length > 0 && (
+                  <div className="mt-2 space-y-2">
+                    <div className="inline-block px-3 py-1 rounded-full bg-zinc-100 dark:bg-zinc-800 text-[10px] font-black text-zinc-700 dark:text-zinc-200">
+                      📅 {formatReadableDate(newShiftsToSave[0].date)} → {formatReadableDate(newShiftsToSave[newShiftsToSave.length - 1].date)}
+                    </div>
+
+                    {isSuspiciousMonth && (
+                      <p className="text-[10px] font-bold text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 rounded-xl p-2">
+                        ⚠️ La imagen empieza en día {parseInt(newShiftsToSave[0].date.split("-")[2], 10)} y elegiste {mesesFull[selectedMonth]}. Si ese día era del mes pasado, cancela y cámbialo arriba.
+                      </p>
+                    )}
+                  </div>
+                )}
                 
                 <div className="bg-zinc-50 dark:bg-zinc-950 border border-zinc-100 dark:border-zinc-800 p-3 rounded-xl mt-4 max-h-40 overflow-y-auto text-[11px] font-bold text-zinc-600 dark:text-zinc-300 text-left space-y-2">
                   {newShiftsToSave.map((s, idx) => (

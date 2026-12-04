@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { GoogleGenerativeAI, SchemaType } from "@google/generative-ai";
 
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 export async function POST(req: NextRequest) {
   try {
     const apiKey = process.env.GEMINI_API_KEY;
@@ -26,11 +28,11 @@ export async function POST(req: NextRequest) {
       Analiza la lista vertical de turnos de Orquest en la imagen adjunta.
       
       REGLAS DE ESCANEO DE LA IMAGEN COMPLETA:
-      1. Recorre la lista de arriba a abajo, procesando estrictamente las 7 filas/tarjetas visibles.
-      2. En cada tarjeta:
-         - Extrae el número grande del día.
-         - Si dice "Día libre", pon startTime y endTime como strings vacíos, e isOff en true.
-         - Si tiene un turno de horas, conviértelo a formato militar de 24 horas (HH:MM) y pon isOff en false.
+1. Recorre la lista de arriba a abajo, procesando estrictamente las 7 filas/tarjetas visibles.
+2. En cada tarjeta:
+  - Extrae el número grande del día.
+  - Si dice "Día libre", pon startTime y endTime como strings vacíos, e isOff en true.
+  - Si tiene un turno de horas, conviértelo a formato militar de 24 horas (HH:MM) y pon isOff en false.
     `;
 
     // 🛡️ TRUCO: Le ponemos ": any" para que TypeScript apague las alarmas rojas
@@ -55,7 +57,7 @@ export async function POST(req: NextRequest) {
       required: ["shifts"]
     };
 
-    const result = await model.generateContent({
+    const requestPayload: any = {
       contents: [
         {
           role: "user",
@@ -69,13 +71,47 @@ export async function POST(req: NextRequest) {
         responseMimeType: "application/json",
         responseSchema: responseSchema,
       }
-    } as any);
+    };
 
-    const responseText = result.response.text();
+    let result;
+    const maxRetries = 3;
+
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      try {
+        result = await model.generateContent(requestPayload);
+        break;
+      } catch (err: any) {
+        const msg = String(err?.message || "");
+        const isOverloaded =
+          err?.status === 503 ||
+          msg.includes("503") ||
+          msg.includes("high demand") ||
+          msg.includes("Service Unavailable");
+
+        if (isOverloaded && attempt < maxRetries) {
+          console.warn(`⚠️ Gemini saturado (intento ${attempt}/${maxRetries}). Reintentando...`);
+          await sleep(attempt * 1500);
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    const responseText = result!.response.text();
     return NextResponse.json(JSON.parse(responseText.trim()));
 
   } catch (error: any) {
     console.error("🔥 ERROR EN API:", error);
-    return NextResponse.json({ error: error.message || "Error interno del servidor" }, { status: 500 });
+    const rawMsg = String(error?.message || "");
+    const is503 = rawMsg.includes("503") || rawMsg.includes("high demand");
+
+    return NextResponse.json(
+      {
+        error: is503
+          ? "Los servidores de IA están saturados en este momento. Espera un par de segundos y vuelve a intentarlo."
+          : rawMsg || "Error interno del servidor",
+      },
+      { status: is503 ? 503 : 500 }
+    );
   }
 }

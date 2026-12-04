@@ -21,14 +21,14 @@ const TUTORIAL_STEPS = [
     text: "Simula tus turnos al instante. Si inicias sesión, podrás guardarlos directamente en tu libro contable para no perder ni un centavo.",
   },
   {
-    target: "item-orquest",
-    title: "Lector Orquest IA 💎",
-    text: "¡Una chimba! Sube un pantallazo de tu horario. Nuestra IA extraerá tus turnos, recargos y descansos, sincronizándolos automáticamente en segundos.",
-  },
-  {
     target: "item-marcaciones",
     title: "Auditoría Marcaciones 💎",
     text: "La nueva joya, Cruza tus turnos guardados con el reporte oficial de gerencia. Detecta descuadres, tiempos faltantes y asegura que te paguen cada minuto trabajado.",
+  },
+  {
+    target: "item-orquest",
+    title: "Lector Orquest IA 💎",
+    text: "¡Una chimba! Sube un pantallazo de tu horario. Nuestra IA extraerá tus turnos, recargos y descansos, sincronizándolos automáticamente en segundos.",
   },
   {
     target: "item-billetera",
