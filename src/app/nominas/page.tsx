@@ -236,13 +236,17 @@ export default function NominasPage() {
 
   const statsAnuales = useMemo(() => {
     return mesesFull.map(m => {
-      const turnosNeto = shiftsDelAno.filter(s => {
+      const turnosMes = shiftsDelAno.filter(s => {
         let shiftM = s.month;
         if (s.type === 'INCAPACIDAD' && parseInt(s.date.split('-')[2]) > 15) {
           shiftM = mesesFull[(mesesFull.indexOf(shiftM) + 1) % 12];
         }
         return shiftM === m;
-      }).reduce((acc, curr) => acc + (Number(curr.netPay) || 0), 0);
+      });
+
+      const turnosNeto = turnosMes.reduce((acc, curr) => acc + (Number(curr.netPay) || 0), 0);
+      const turnosHoras = turnosMes.reduce((acc, curr) => acc + (Number(curr.totalHours) || 0), 0);
+
       const bvNeto = bigVentas.filter(b => b.month === m).reduce((acc, curr) => acc + ((Number(curr.value) || 0) * 0.92), 0);
       const pNeto = primas.filter(p => p.month === m).reduce((acc, curr) => acc + (Number(curr.value) || 0), 0);
 
@@ -261,7 +265,11 @@ export default function NominasPage() {
 
       const eiNeto = extraIncomes.filter(ei => ei.month === m).reduce((acc, curr) => acc + (Number(curr.value) || 0), 0);
 
-      return { month: m.substring(0, 3).toUpperCase(), net: turnosNeto + bvNeto + pNeto + eiNeto - edNeto };
+      return {
+        month: m.substring(0, 3).toUpperCase(),
+        net: turnosNeto + bvNeto + pNeto + eiNeto - edNeto,
+        hours: Number(turnosHoras.toFixed(1)),
+      };
     });
   }, [shiftsDelAno, bigVentas, primas, extraDeductions, extraIncomes, selectedYear]);
 
