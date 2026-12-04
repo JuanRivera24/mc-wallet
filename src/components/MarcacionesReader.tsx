@@ -18,11 +18,13 @@ type MismatchSeverity = 'LEVE' | 'MODERADO' | 'GRAVE';
 
 type DiffResult = {
   date: string;
-  status: 'MATCH' | 'MISMATCH' | 'MISSING_IN_FILE' | 'MISSING_IN_APP';
+  status: 'MATCH' | 'MISMATCH' | 'MISSING_IN_FILE' | 'MISSING_IN_APP' | 'INCOMPLETE';
   severity?: MismatchSeverity;
   savedShift?: any;
   inputShift?: any;
   differences?: string[];
+  anomalies?: string[];
+  canSync?: boolean;
 };
 
 export default function MarcacionesReader() {
@@ -76,7 +78,16 @@ export default function MarcacionesReader() {
     }
   }, []);
 
-  // --- PARSERS ---
+  // --- PARSERS Y UTILIDADES DE TIEMPO ---
+  const addMinutesToTime = (timeStr: string, minsToAdd: number): string => {
+    const [h, m] = timeStr.split(":").map(Number);
+    let total = (h * 60 + m + minsToAdd) % 1440;
+    if (total < 0) total += 1440;
+    const nh = Math.floor(total / 60).toString().padStart(2, "0");
+    const nm = (total % 60).toString().padStart(2, "0");
+    return `${nh}:${nm}`;
+  };
+
   const parseDate = (d: any): string | null => {
     if (!d) return null;
     if (typeof d === 'number') {
@@ -87,7 +98,7 @@ export default function MarcacionesReader() {
     if (str.includes(" ")) str = str.split(" ")[0]; 
     if (str.includes("-")) {
       const parts = str.split("-");
-      if (parts[2].length === 4) return `${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}`;
+      if (parts[2]?.length === 4) return `${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}`;
       return str; 
     }
     if (str.includes("/")) {
@@ -103,18 +114,119 @@ export default function MarcacionesReader() {
   const parseTime = (t: any): string | null => {
     if (t === undefined || t === null || t === "") return null;
     if (typeof t === 'number') {
-      let totalMins = Math.round(t * 24 * 60);
+      if (t < 0 || t >= 1) return null;
+      const totalMins = Math.round(t * 24 * 60);
       const h = Math.floor(totalMins / 60).toString().padStart(2, '0');
       const m = (totalMins % 60).toString().padStart(2, '0');
       return `${h}:${m}`;
     }
     const str = String(t).trim();
-    if (!str || str === "-") return null;
-    if (str.includes(":")) {
-      const parts = str.split(":");
-      return `${parts[0].padStart(2, '0')}:${parts[1].padStart(2, '0')}`;
+    const match = str.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+    if (!match) return null;
+    const hNum = parseInt(match[1], 10);
+    const mNum = parseInt(match[2], 10);
+    if (hNum > 23 || mNum > 59) return null;
+    return `${String(hNum).padStart(2, '0')}:${String(mNum).padStart(2, '0')}`;
+  };
+
+  // --- ANALIZADOR DE INTEGRIDAD SEGÚN REGLAS DEL EXCEL ---
+  const inspectShiftHealth = (input: any, saved?: any) => {
+    const missingParts: string[] = [];
+    const anomalies: string[] = [];
+
+    if (!input.startTime) missingParts.push("entrada de turno");
+    if (!input.endTime) missingParts.push("salida de turno");
+
+    const isIncomplete = missingParts.length > 0;
+
+    let resolvedBreakStart: string = input.breakStart || "";
+    let resolvedBreakEnd: string = input.breakEnd || "";
+    let resolvedHasBreak = false;
+    let isPartialBreak = false;
+    let isNoBreakInExcel = false;
+
+    // Regla de breaks del Excel:
+    // - Si viene 1 sola marca -> completa la otra a 30 mins
+    // - Si faltan ambas -> se guarda sin break y se reporta novedad
+    // - Si vienen ambas -> se respeta exactamente lo que dice el Excel
+    if (input.breakStart && !input.breakEnd) {
+      isPartialBreak = true;
+      resolvedBreakStart = input.breakStart;
+      resolvedBreakEnd = addMinutesToTime(input.breakStart, 30);
+      resolvedHasBreak = true;
+      anomalies.push(`Faltó marcar regreso de break (${input.breakStart}). Se completó a 30 min (${resolvedBreakStart} - ${resolvedBreakEnd}) para guardar, pero reporta la novedad.`);
+    } else if (!input.breakStart && input.breakEnd) {
+      isPartialBreak = true;
+      resolvedBreakStart = addMinutesToTime(input.breakEnd, -30);
+      resolvedBreakEnd = input.breakEnd;
+      resolvedHasBreak = true;
+      anomalies.push(`Faltó marcar salida a break (${input.breakEnd}). Se completó a 30 min (${resolvedBreakStart} - ${resolvedBreakEnd}) para guardar, pero reporta la novedad.`);
+    } else if (input.breakStart && input.breakEnd) {
+      resolvedHasBreak = true;
+    } else {
+      isNoBreakInExcel = true;
+      resolvedHasBreak = false;
     }
-    return str;
+
+    if (!isIncomplete) {
+      const [sh, sm] = input.startTime.split(":").map(Number);
+      const [eh, em] = input.endTime.split(":").map(Number);
+      const sMins = sh * 60 + sm;
+      let eMins = eh * 60 + em;
+      if (eMins <= sMins) eMins += 1440;
+
+      const totalShiftMins = eMins - sMins;
+      let breakMins = 0;
+
+      // Si faltan ambas marcas de break en el Excel, pero el turno es de 5h30m+ o en la app tenía break -> dar novedad
+      if (isNoBreakInExcel && (totalShiftMins >= 330 || Boolean(saved?.hasBreak))) {
+        const tH = Math.floor(totalShiftMins / 60);
+        const tM = totalShiftMins % 60;
+        anomalies.push(`Turno sin break en el reporte (${tH}h ${tM}m). Se guardará sin break como indica el Excel; revisa si fue turno corrido o si faltó marcarlo.`);
+      }
+
+      if (resolvedHasBreak && resolvedBreakStart && resolvedBreakEnd) {
+        const [bsh, bsm] = resolvedBreakStart.split(":").map(Number);
+        const [beh, bem] = resolvedBreakEnd.split(":").map(Number);
+        const bsMins = bsh * 60 + bsm;
+        let beMins = beh * 60 + bem;
+        if (beMins <= bsMins) beMins += 1440;
+        breakMins = beMins - bsMins;
+
+        if (breakMins >= totalShiftMins) {
+          resolvedBreakEnd = addMinutesToTime(resolvedBreakStart, 30);
+          breakMins = 30;
+          anomalies.push(`Break invertido en reporte. Se ajustó a 30 min (${resolvedBreakStart} - ${resolvedBreakEnd}) para poder calcular, pero pide corrección.`);
+        } else if (breakMins > 90) {
+          const bH = Math.floor(breakMins / 60);
+          const bM = breakMins % 60;
+          anomalies.push(`Break excesivo (${bH}h ${bM}m). Se guardará así como dice el Excel, pero pide corrección.`);
+        }
+      }
+
+      const netWorkedMins = totalShiftMins - breakMins;
+
+      if (netWorkedMins <= 120) {
+        const wH = Math.floor(Math.max(0, netWorkedMins) / 60);
+        const wM = Math.max(0, netWorkedMins) % 60;
+        anomalies.push(`Tiempo trabajado muy bajo (${wH}h ${wM}m). Se guardará así como dice el Excel, pero pide corrección.`);
+      } else if (totalShiftMins > 840) {
+        const tH = Math.floor(totalShiftMins / 60);
+        const tM = totalShiftMins % 60;
+        anomalies.push(`Turno inusualmente largo (${tH}h ${tM}m). Verifica si faltó una salida.`);
+      }
+    }
+
+    return {
+      isIncomplete,
+      missingParts,
+      anomalies,
+      isPartialBreak,
+      isNoBreakInExcel,
+      resolvedHasBreak,
+      resolvedBreakStart,
+      resolvedBreakEnd,
+    };
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -152,11 +264,11 @@ export default function MarcacionesReader() {
       }
 
       // 2. Escaneo de Candidatos
-      let uniqueEmployees = new Map<string, {id: string, name: string}>();
+      const uniqueEmployees = new Map<string, {id: string, name: string}>();
 
       for (const row of rawRows) {
         if (!Array.isArray(row) || row.length < 5) continue;
-        let dateIdx = row.findIndex(cell => {
+        const dateIdx = row.findIndex(cell => {
           const str = String(cell).trim();
           return /^\d{4}-\d{2}-\d{2}$/.test(str) || /^\d{2}\/\d{2}\/\d{4}$/.test(str) || /^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(str);
         });
@@ -198,7 +310,6 @@ export default function MarcacionesReader() {
         target = matches[0];
       }
 
-      // Guardar o limpiar preferencia según el switch
       if (rememberEmployee && target) {
         localStorage.setItem("mc_audit_saved_employee", JSON.stringify({ 
           id: target.id, 
@@ -213,12 +324,12 @@ export default function MarcacionesReader() {
       setEmployeeName(target.name);
       setStatusMsg(`Analizando turnos de ${target.name}...`);
 
-      let inputShifts: any[] = [];
+      const inputShifts: any[] = [];
 
       for (const row of rawRows) {
         if (!Array.isArray(row) || row.length < 5) continue; 
 
-        let dateIdx = row.findIndex(cell => {
+        const dateIdx = row.findIndex(cell => {
           const str = String(cell).trim();
           return /^\d{4}-\d{2}-\d{2}$/.test(str) || /^\d{2}\/\d{2}\/\d{4}$/.test(str) || /^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(str);
         });
@@ -240,8 +351,8 @@ export default function MarcacionesReader() {
         const cEntradaBreak = parseTime(row[dateIdx + 3]);
         const cSalida = parseTime(row[dateIdx + 5]);
 
-        const monthIndex = parseInt(cDate.split("-")[1]) - 1;
-        const day = parseInt(cDate.split("-")[2]);
+        const monthIndex = parseInt(cDate.split("-")[1], 10) - 1;
+        const day = parseInt(cDate.split("-")[2], 10);
         
         if (monthIndex !== selectedMonth) continue;
         if (selectedQuincena === 1 && day > 15) continue;
@@ -267,11 +378,11 @@ export default function MarcacionesReader() {
 
       const savedShifts = allSaved.filter(s => {
         if (s.id.includes('_split') || s.isOff || s.type !== 'SHIFT') return false;
-        const d = parseInt(s.date.split('-')[2]);
+        const d = parseInt(s.date.split('-')[2], 10);
         return selectedQuincena === 1 ? d <= 15 : d > 15;
       });
 
-      setStatusMsg("Cruzando datos y calculando gravedad...");
+      setStatusMsg("Cruzando datos y detectando novedades...");
       const results: DiffResult[] = [];
       
       const inputDates = inputShifts.map(s => s.date);
@@ -282,75 +393,127 @@ export default function MarcacionesReader() {
         const input = inputShifts.find(s => s.date === dateStr);
         const saved = savedShifts.find(s => s.date === dateStr);
 
-        if (saved && input) {
-          const diffs: string[] = [];
-          let hasTimeMismatch = false;
-          let hasBreakMismatch = false;
-          let isMissingOfficialTime = false;
+        if (input) {
+          const health = inspectShiftHealth(input, saved);
 
-          if (!input.startTime || !input.endTime) {
-            isMissingOfficialTime = true;
-            diffs.push("Faltan horas de entrada o salida en el reporte oficial.");
-          }
-
-          if (saved.startTime !== input.startTime) {
-            hasTimeMismatch = true;
-            diffs.push(`Entrada: ${saved.startTime || '--'} ➔ ${input.startTime || '--'}`);
-          }
-          if (saved.endTime !== input.endTime) {
-            hasTimeMismatch = true;
-            diffs.push(`Salida: ${saved.endTime || '--'} ➔ ${input.endTime || '--'}`);
-          }
-          
-          if (input.breakStart && input.breakEnd && saved.breakStart && saved.breakEnd) {
-             if (saved.breakStart !== input.breakStart || saved.breakEnd !== input.breakEnd) {
-                hasBreakMismatch = true;
-                diffs.push(`Break: ${saved.breakStart}-${saved.breakEnd} ➔ ${input.breakStart}-${input.breakEnd}`);
-             }
-          } else if ((input.breakStart && !saved.breakStart) || (!input.breakStart && saved.breakStart)) {
-             hasBreakMismatch = true;
-             diffs.push("Diferencia en existencia de Break.");
-          }
-
-          if (diffs.length > 0) {
-            let severity: MismatchSeverity = 'LEVE';
-
-            if (isMissingOfficialTime) {
-              severity = 'GRAVE';
-            } else if (hasTimeMismatch) {
-              severity = 'MODERADO';
-            } else if (hasBreakMismatch) {
-              severity = 'LEVE';
+          // CASO A: Faltan entrada o salida de turno en el Excel -> Apartado (no sincronizable)
+          if (health.isIncomplete) {
+            const diffs: string[] = [
+              `Falta ${health.missingParts.join(" y ")} en el reporte.`,
+              `Reporte: ${input.startTime || "Sin entrada"} ➔ ${input.endTime || "Sin salida"}`,
+            ];
+            if (saved) {
+              diffs.push(`Tu turno en app se conserva intacto (${saved.startTime} - ${saved.endTime}).`);
             }
 
-            results.push({ 
-              date: dateStr, 
-              status: 'MISMATCH', 
-              severity, 
-              savedShift: saved, 
-              inputShift: input, 
-              differences: diffs 
+            results.push({
+              date: dateStr,
+              status: 'INCOMPLETE',
+              severity: 'GRAVE',
+              savedShift: saved,
+              inputShift: input,
+              differences: diffs,
+              anomalies: health.anomalies,
+              canSync: false,
             });
-          } else {
-            results.push({ date: dateStr, status: 'MATCH', savedShift: saved, inputShift: input });
+            return;
           }
 
-        } else if (!saved && input) {
-          results.push({ date: dateStr, status: 'MISSING_IN_APP', severity: 'GRAVE', inputShift: input });
+          const enrichedInput = {
+            ...input,
+            isNoBreakInExcel: health.isNoBreakInExcel,
+            resolvedHasBreak: health.resolvedHasBreak,
+            resolvedBreakStart: health.resolvedBreakStart,
+            resolvedBreakEnd: health.resolvedBreakEnd,
+          };
+
+          // CASO B: Tiene entrada y salida válidas -> Siempre se puede guardar como diga el Excel
+          if (saved) {
+            const diffs: string[] = [];
+            let hasTimeMismatch = false;
+            let hasBreakMismatch = false;
+
+            if (saved.startTime !== input.startTime) {
+              hasTimeMismatch = true;
+              diffs.push(`Entrada: ${saved.startTime || '--'} ➔ ${input.startTime || '--'}`);
+            }
+            if (saved.endTime !== input.endTime) {
+              hasTimeMismatch = true;
+              diffs.push(`Salida: ${saved.endTime || '--'} ➔ ${input.endTime || '--'}`);
+            }
+
+            if (health.resolvedHasBreak && saved.breakStart && saved.breakEnd) {
+              if (saved.breakStart !== health.resolvedBreakStart || saved.breakEnd !== health.resolvedBreakEnd) {
+                hasBreakMismatch = true;
+                diffs.push(`Break: ${saved.breakStart}-${saved.breakEnd} ➔ ${health.resolvedBreakStart}-${health.resolvedBreakEnd}`);
+              }
+            } else if (health.resolvedHasBreak && !saved.breakStart) {
+              hasBreakMismatch = true;
+              diffs.push(`Break agregado: ${health.resolvedBreakStart}-${health.resolvedBreakEnd}`);
+            } else if (!health.resolvedHasBreak && saved.breakStart) {
+              hasBreakMismatch = true;
+              diffs.push(`Sin break en Excel vs app (${saved.breakStart}-${saved.breakEnd})`);
+            }
+
+            if (diffs.length > 0 || health.anomalies.length > 0) {
+              let severity: MismatchSeverity = 'LEVE';
+              if (hasTimeMismatch || health.anomalies.length > 0) severity = 'MODERADO';
+              else if (hasBreakMismatch) severity = 'LEVE';
+
+              results.push({
+                date: dateStr,
+                status: 'MISMATCH',
+                severity,
+                savedShift: saved,
+                inputShift: enrichedInput,
+                differences: diffs,
+                anomalies: health.anomalies,
+                canSync: true,
+              });
+            } else {
+              results.push({
+                date: dateStr,
+                status: 'MATCH',
+                savedShift: saved,
+                inputShift: enrichedInput,
+                canSync: false,
+              });
+            }
+          } else {
+            results.push({
+              date: dateStr,
+              status: 'MISSING_IN_APP',
+              severity: health.anomalies.length > 0 ? 'MODERADO' : 'GRAVE',
+              inputShift: enrichedInput,
+              anomalies: health.anomalies,
+              canSync: true,
+            });
+          }
         } else if (saved && !input) {
-          results.push({ date: dateStr, status: 'MISSING_IN_FILE', severity: 'GRAVE', savedShift: saved });
+          results.push({
+            date: dateStr,
+            status: 'MISSING_IN_FILE',
+            severity: 'GRAVE',
+            savedShift: saved,
+            canSync: false,
+          });
         }
       });
 
-      // ARRIBA: Turnos con novedades (ordenados por fecha)
-      // ABAJO: Turnos perfectos (ordenados por fecha)
-      const discrepants = results.filter(r => r.status !== 'MATCH').sort((a, b) => a.date.localeCompare(b.date));
-      const matches = results.filter(r => r.status === 'MATCH').sort((a, b) => a.date.localeCompare(b.date));
-      const sortedResults = [...discrepants, ...matches];
+      const syncableDiscrepants = results
+        .filter(r => r.status === 'MISMATCH' || r.status === 'MISSING_IN_APP')
+        .sort((a, b) => a.date.localeCompare(b.date));
+      const nonSyncableDiscrepants = results
+        .filter(r => r.status === 'INCOMPLETE' || r.status === 'MISSING_IN_FILE')
+        .sort((a, b) => a.date.localeCompare(b.date));
+      const matches = results
+        .filter(r => r.status === 'MATCH')
+        .sort((a, b) => a.date.localeCompare(b.date));
+
+      const sortedResults = [...syncableDiscrepants, ...nonSyncableDiscrepants, ...matches];
 
       setAuditResults(sortedResults);
-      const defaultSelected = discrepants.map(r => r.date);
-      setSelectedResultDates(defaultSelected);
+      setSelectedResultDates(syncableDiscrepants.map(r => r.date));
 
       hapticSuccess();
       setStep(3);
@@ -365,7 +528,7 @@ export default function MarcacionesReader() {
     }
   };
 
-  // --- SELECCIÓN Y COPIADO EN ORDEN DE DÍAS ---
+  // --- SELECCIÓN Y COPIADO LIMPIO PARA EL GERENTE ---
   const toggleSelectDate = (date: string) => {
     hapticLight();
     setSelectedResultDates(prev => 
@@ -395,14 +558,85 @@ export default function MarcacionesReader() {
     const formattedText = itemsToCopy.map(r => {
       const [y, m, d] = r.date.split('-');
       const dateFormatted = `${d}/${m}/${y}`;
-      const s = r.savedShift || r.inputShift;
+      const saved = r.savedShift;
+      const input = r.inputShift;
+      const corrections: string[] = [];
 
+      // 1. El turno estaba guardado en la app pero no apareció en el Excel
+      if (r.status === 'MISSING_IN_FILE' && saved) {
+        const sStart = saved.originalStartTime || saved.startTime || "--:--";
+        const sEnd = saved.originalEndTime || saved.endTime || "--:--";
+        const sBreak = saved.hasBreak && saved.breakStart && saved.breakEnd
+          ? `${saved.breakStart} - ${saved.breakEnd}`
+          : "Sin break";
+        return `${dateFormatted}\nPor favor corregir turno completo:\nEntrada: ${sStart}\nBreak: ${sBreak}\nSalida: ${sEnd}`;
+      }
+
+      // 2. Faltó entrada o salida de turno en el Excel
+      if (r.status === 'INCOMPLETE' && input) {
+        if (!input.startTime) {
+          const expectedStart = saved?.originalStartTime || saved?.startTime || "--:--";
+          corrections.push(`Por favor corregir entrada de turno: ${expectedStart}`);
+        }
+        if (!input.endTime) {
+          const expectedEnd = saved?.originalEndTime || saved?.endTime || "--:--";
+          corrections.push(`Por favor corregir salida de turno: ${expectedEnd}`);
+        }
+      }
+
+      // 3. Diferencias de entrada o salida entre lo guardado y el Excel
+      if (r.status === 'MISMATCH' && saved && input) {
+        const expectedStart = saved.originalStartTime || saved.startTime;
+        const expectedEnd = saved.originalEndTime || saved.endTime;
+
+        if (expectedStart && input.startTime && expectedStart !== input.startTime) {
+          corrections.push(`Por favor corregir entrada de turno: ${expectedStart}`);
+        }
+        if (expectedEnd && input.endTime && expectedEnd !== input.endTime) {
+          corrections.push(`Por favor corregir salida de turno: ${expectedEnd}`);
+        }
+      }
+
+      // 4. Novedades de break (1 marca faltante, sin ambas marcas en turno largo, o break distinto/excesivo)
+      if (input) {
+        if (input.breakStart && !input.breakEnd) {
+          const expectedBreakEnd = saved?.breakEnd || input.resolvedBreakEnd || addMinutesToTime(input.breakStart, 30);
+          corrections.push(`Por favor corregir regreso de break: ${expectedBreakEnd}`);
+        } else if (!input.breakStart && input.breakEnd) {
+          const expectedBreakStart = saved?.breakStart || input.resolvedBreakStart || addMinutesToTime(input.breakEnd, -30);
+          corrections.push(`Por favor corregir salida a break: ${expectedBreakStart}`);
+        } else if (input.isNoBreakInExcel && saved?.hasBreak && saved?.breakStart && saved?.breakEnd) {
+          corrections.push(`Por favor corregir break: ${saved.breakStart} - ${saved.breakEnd}`);
+        } else if (r.anomalies && r.anomalies.length > 0 && input.breakStart && input.breakEnd) {
+          const expectedBreak = saved?.hasBreak && saved?.breakStart && saved?.breakEnd
+            ? `${saved.breakStart} - ${saved.breakEnd}`
+            : `${input.breakStart} - ${addMinutesToTime(input.breakStart, 30)}`;
+          corrections.push(`Por favor corregir break: ${expectedBreak}`);
+        } else if (r.status === 'MISMATCH' && saved) {
+          const inBStart = input.resolvedBreakStart || "";
+          const inBEnd = input.resolvedBreakEnd || "";
+          const svBStart = saved.breakStart || "";
+          const svBEnd = saved.breakEnd || "";
+
+          if (inBStart !== svBStart || inBEnd !== svBEnd) {
+            const expectedBreak = saved.hasBreak && svBStart && svBEnd
+              ? `${svBStart} - ${svBEnd}`
+              : "Sin break";
+            corrections.push(`Por favor corregir break: ${expectedBreak}`);
+          }
+        }
+      }
+
+      if (corrections.length > 0) {
+        return `${dateFormatted}\n${corrections.join("\n")}`;
+      }
+
+      const s = saved || input;
       const startTimeStr = s?.originalStartTime || s?.startTime || "--:--";
       const endTimeStr = s?.originalEndTime || s?.endTime || "--:--";
-      const hasBreak = s?.hasBreak !== undefined ? s.hasBreak : !!(s?.breakStart && s?.breakEnd);
-      const breakStr = hasBreak && s?.breakStart && s?.breakEnd
-        ? `Break: ${s.breakStart} - ${s.breakEnd}`
-        : "Break: Sin break";
+      const bStart = s?.resolvedBreakStart || s?.breakStart;
+      const bEnd = s?.resolvedBreakEnd || s?.breakEnd;
+      const breakStr = bStart && bEnd ? `Break: ${bStart} - ${bEnd}` : "Break: Sin break";
 
       return `${dateFormatted}\nEntrada: ${startTimeStr}\n${breakStr}\nSalida: ${endTimeStr}`;
     }).join("\n\n");
@@ -415,26 +649,64 @@ export default function MarcacionesReader() {
     alert(itemsToCopy.length === 1 ? "¡Copiado al portapapeles!" : `¡${itemsToCopy.length} registros copiados al portapapeles!`);
   };
 
-  // --- SINCRONIZACIÓN OFICIAL SELECTIVA ---
+  // --- SINCRONIZACIÓN OFICIAL SELECTIVA BLINDADA ---
   const handleSyncToOfficial = async () => {
     if (!user) return;
 
-    const toSync = auditResults.filter(r => (r.status === 'MISMATCH' || r.status === 'MISSING_IN_APP') && selectedResultDates.includes(r.date));
+    const toSync = auditResults.filter(
+      r => r.canSync && r.inputShift?.startTime && r.inputShift?.endTime && selectedResultDates.includes(r.date)
+    );
+
+    const skippedIncomplete = auditResults.filter(
+      r => !r.canSync && selectedResultDates.includes(r.date)
+    );
 
     if (toSync.length === 0) {
-      return alert("Selecciona al menos un turno desfasado para sincronizar.");
+      return alert(
+        skippedIncomplete.length > 0
+          ? "Los días seleccionados tienen datos faltantes en el reporte y no se pueden guardar automáticamente. Puedes copiarlos para reportarlos al gerente."
+          : "Selecciona al menos un turno válido para sincronizar."
+      );
     }
 
     hapticWarning();
-    if (!confirm(`¿Reemplazar ${toSync.length} turno(s) seleccionado(s) con las marcaciones oficiales?`)) return;
+    const confirmMsg = skippedIncomplete.length > 0
+      ? `¿Sincronizar ${toSync.length} turno(s) válido(s)?\n\nNota: ${skippedIncomplete.length} día(s) con datos faltantes o ausentes en el archivo se dejarán aparte sin modificar.`
+      : `¿Reemplazar ${toSync.length} turno(s) seleccionado(s) con las marcaciones oficiales?`;
+
+    if (!confirm(confirmMsg)) return;
 
     setIsProcessing(true);
     setStatusMsg("Sincronizando nómina oficial...");
+
+    let syncedCount = 0;
+    const failedDates: string[] = [];
 
     try {
       for (const res of toSync) {
         const input = res.inputShift;
         const baseDocId = `${user.id}_${input.date}`;
+
+        const hasValidBreak = Boolean(input.resolvedHasBreak && input.resolvedBreakStart && input.resolvedBreakEnd);
+        const breakPayload = hasValidBreak
+          ? { start: input.resolvedBreakStart, end: input.resolvedBreakEnd }
+          : undefined;
+
+        const calcs = calculateShift(
+          input.date,
+          input.startTime,
+          input.endTime,
+          breakPayload,
+          role,
+          hasValidBreak
+        );
+
+        const calcArray = (Array.isArray(calcs) ? calcs : [calcs]).filter(Boolean);
+
+        if (calcArray.length === 0) {
+          failedDates.push(input.date);
+          continue;
+        }
 
         if (res.status === 'MISMATCH' && res.savedShift) {
           const baseId = res.savedShift.id.replace(/_split.*/, '');
@@ -446,11 +718,6 @@ export default function MarcacionesReader() {
         await deleteDoc(doc(db, "shifts", baseDocId));
         await deleteDoc(doc(db, "shifts", `${baseDocId}_split`));
         await deleteDoc(doc(db, "shifts", `${baseDocId}_split_2`));
-
-        let hasBreak = !!(input.breakStart && input.breakEnd);
-        const calcs = calculateShift(input.date, input.startTime, input.endTime, hasBreak ? { start: input.breakStart, end: input.breakEnd } : undefined, role, hasBreak);
-
-        const calcArray = Array.isArray(calcs) ? calcs : [calcs];
 
         await Promise.all(calcArray.map(async (calc: any, i: number) => {
           const idToSave = i === 0 ? baseDocId : i === 1 ? `${baseDocId}_split` : `${baseDocId}_split_${i}`;
@@ -464,10 +731,10 @@ export default function MarcacionesReader() {
             type: 'SHIFT',
             startTime: input.startTime, 
             endTime: input.endTime,
-            hasBreak, 
-            isManualBreak: hasBreak, 
-            breakStart: input.breakStart || "", 
-            breakEnd: input.breakEnd || "",
+            hasBreak: hasValidBreak, 
+            isManualBreak: hasValidBreak, 
+            breakStart: hasValidBreak ? input.resolvedBreakStart : "", 
+            breakEnd: hasValidBreak ? input.resolvedBreakEnd : "",
             ...calc, 
             isOff: false, 
             month: calcMonthVal,
@@ -477,10 +744,20 @@ export default function MarcacionesReader() {
           
           await setDoc(doc(db, "shifts", idToSave), payload, { merge: true });
         }));
+
+        syncedCount++;
       }
 
       hapticSuccess();
-      alert(`✨ ¡Se han sincronizado ${toSync.length} turno(s) exitosamente!`);
+      const summaryParts = [`✨ ¡Se sincronizaron ${syncedCount} turno(s) exitosamente!`];
+      if (skippedIncomplete.length > 0) {
+        summaryParts.push(`📌 ${skippedIncomplete.length} novedad(es) con datos faltantes se dejaron aparte sin borrar tus turnos.`);
+      }
+      if (failedDates.length > 0) {
+        summaryParts.push(`⚠️ No se pudieron procesar: ${failedDates.join(", ")}.`);
+      }
+
+      alert(summaryParts.join("\n\n"));
       window.location.reload();
 
     } catch (error) {
@@ -491,6 +768,9 @@ export default function MarcacionesReader() {
       setIsProcessing(false);
     }
   };
+
+  const incompleteItems = auditResults.filter(r => r.status === 'INCOMPLETE');
+  const syncableSelectedCount = auditResults.filter(r => r.canSync && selectedResultDates.includes(r.date)).length;
 
   return (
     <div className="w-full max-w-4xl mx-auto space-y-8 bg-zinc-50 dark:bg-[#0a0a0a] min-h-[60vh] rounded-[3rem] p-6 md:p-10 shadow-xl border border-zinc-200 dark:border-zinc-800 transition-colors">
@@ -663,6 +943,25 @@ export default function MarcacionesReader() {
               </div>
             )}
 
+            {/* Banner apartado cuando el reporte del gerente trae días incompletos */}
+            {incompleteItems.length > 0 && (
+              <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300/70 dark:border-amber-800/60 p-4 rounded-3xl space-y-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-base">📌</span>
+                  <p className="text-xs font-black uppercase tracking-wider text-amber-800 dark:text-amber-300">
+                    {incompleteItems.length} día(s) con datos faltantes en el archivo
+                  </p>
+                </div>
+                <p className="text-[11px] font-medium text-amber-700 dark:text-amber-400 leading-relaxed">
+                  Al reporte le falta entrada o salida en{" "}
+                  <span className="font-black">
+                    {incompleteItems.map(i => i.date.split("-").reverse().slice(0, 2).join("/")).join(", ")}
+                  </span>
+                  . Se dejaron aparte para no dañar tu nómina; puedes sincronizar el resto normalmente y copiar estas novedades para reportarlas.
+                </p>
+              </div>
+            )}
+
             {/* Resumen de Tarjetas */}
             <div className="grid grid-cols-4 gap-2 md:gap-3">
               <div className="bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800/50 p-3 md:p-4 rounded-2xl md:rounded-3xl text-center">
@@ -675,16 +974,16 @@ export default function MarcacionesReader() {
               </div>
               <div className="bg-orange-50 dark:bg-orange-900/20 border border-orange-200 dark:border-orange-800/50 p-3 md:p-4 rounded-2xl md:rounded-3xl text-center">
                 <p className="text-xl md:text-2xl font-black text-orange-600 dark:text-orange-400">{auditResults.filter(r => r.severity === 'MODERADO').length}</p>
-                <p className="text-[8px] md:text-[9px] font-black uppercase text-orange-700 dark:text-orange-500 mt-1">Medios</p>
+                <p className="text-[8px] md:text-[9px] font-black uppercase text-orange-700 dark:text-orange-500 mt-1">Medios / Raros</p>
               </div>
               <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/50 p-3 md:p-4 rounded-2xl md:rounded-3xl text-center">
                 <p className="text-xl md:text-2xl font-black text-red-600 dark:text-red-400">{auditResults.filter(r => r.severity === 'GRAVE').length}</p>
-                <p className="text-[8px] md:text-[9px] font-black uppercase text-red-700 dark:text-red-500 mt-1">Graves</p>
+                <p className="text-[8px] md:text-[9px] font-black uppercase text-red-700 dark:text-red-500 mt-1">Graves / Falt.</p>
               </div>
             </div>
 
-            {/* Lista Detallada (Novedades primero por día, luego perfectos por día) */}
-            <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-3xl p-4 max-h-72 overflow-y-auto space-y-3">
+            {/* Lista Detallada */}
+            <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-3xl p-4 max-h-80 overflow-y-auto space-y-3">
               {auditResults.length === 0 ? (
                 <p className="text-center text-xs font-bold text-zinc-400 py-6">No se encontraron datos para auditar.</p>
               ) : (
@@ -700,6 +999,7 @@ export default function MarcacionesReader() {
                         isSelected ? 'ring-1 ring-blue-500 shadow-sm' : ''
                       } ${
                         res.status === 'MATCH' ? 'bg-green-50/50 border-green-100 dark:bg-green-900/10 dark:border-green-800/30' :
+                        res.status === 'INCOMPLETE' ? 'bg-amber-50/60 border-amber-200 dark:bg-amber-950/20 dark:border-amber-800/50' :
                         res.severity === 'LEVE' ? 'bg-yellow-50/50 border-yellow-200 dark:bg-yellow-900/10 dark:border-yellow-800/50' :
                         res.severity === 'MODERADO' ? 'bg-orange-50/50 border-orange-200 dark:bg-orange-900/10 dark:border-orange-800/50' :
                         'bg-red-50/50 border-red-200 dark:bg-red-900/10 dark:border-red-800/50'
@@ -717,26 +1017,34 @@ export default function MarcacionesReader() {
                             />
                           )}
                           <span className="font-black text-sm text-zinc-800 dark:text-zinc-200">{res.date.split("-").reverse().join("/")}</span>
+                          {res.status === 'INCOMPLETE' && (
+                            <span className="text-[8px] font-black uppercase px-2 py-0.5 rounded bg-amber-200/70 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200">
+                              Solo copiar / No sincronizable
+                            </span>
+                          )}
                         </div>
 
                         <span className={`text-[8px] font-black uppercase px-2 py-1 rounded-md tracking-widest shadow-sm ${
                           res.status === 'MATCH' ? 'bg-green-100 text-green-700 dark:bg-green-900/50 dark:text-green-400' :
+                          res.status === 'INCOMPLETE' ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/60 dark:text-amber-300' :
                           res.severity === 'LEVE' ? 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/50 dark:text-yellow-400' :
                           res.severity === 'MODERADO' ? 'bg-orange-100 text-orange-700 dark:bg-orange-900/50 dark:text-orange-400' :
                           'bg-red-100 text-red-700 dark:bg-red-900/50 dark:text-red-400'
                         }`}>
-                          {res.status === 'MATCH' ? '✓ Perfecto' : res.severity === 'LEVE' ? '⚠️ Leve' : res.severity === 'MODERADO' ? '⚠️ Medio' : '❌ Grave'}
+                          {res.status === 'MATCH' ? '✓ Perfecto' : res.status === 'INCOMPLETE' ? '⚠️ Incompleto' : res.severity === 'LEVE' ? '⚠️ Leve' : res.severity === 'MODERADO' ? '⚠️ Medio' : '❌ Grave'}
                         </span>
                       </div>
 
-                      {res.status === 'MISMATCH' && res.differences && (
+                      {(res.status === 'MISMATCH' || res.status === 'INCOMPLETE') && res.differences && res.differences.length > 0 && (
                         <div className={`space-y-1 mt-3 border-t pt-2 ${
+                          res.status === 'INCOMPLETE' ? 'border-amber-200/60 dark:border-amber-800/50' :
                           res.severity === 'LEVE' ? 'border-yellow-200/50 dark:border-yellow-800/50' :
                           res.severity === 'MODERADO' ? 'border-orange-200/50 dark:border-orange-800/50' :
                           'border-red-200/50 dark:border-red-800/50'
                         }`}>
                           {res.differences.map((diff, idx) => (
                             <p key={idx} className={`text-[11px] font-bold ${
+                              res.status === 'INCOMPLETE' ? 'text-amber-800 dark:text-amber-300' :
                               res.severity === 'LEVE' ? 'text-yellow-800 dark:text-yellow-300' :
                               res.severity === 'MODERADO' ? 'text-orange-800 dark:text-orange-300' :
                               'text-red-800 dark:text-red-300'
@@ -754,6 +1062,17 @@ export default function MarcacionesReader() {
                       {res.status === 'MISSING_IN_APP' && (
                         <p className="text-[10px] font-bold text-red-600 dark:text-red-400 mt-1">Turno faltante en tu app: ({res.inputShift.startTime} - {res.inputShift.endTime}).</p>
                       )}
+
+                      {/* Avisos de novedades (break a 30m, turno sin break, break excesivo, etc.) */}
+                      {res.anomalies && res.anomalies.length > 0 && (
+                        <div className="mt-2.5 p-2.5 rounded-xl bg-amber-100/70 dark:bg-amber-950/50 border border-amber-300/60 dark:border-amber-800/60 space-y-1">
+                          {res.anomalies.map((warn, wIdx) => (
+                            <p key={wIdx} className="text-[10px] font-black text-amber-900 dark:text-amber-300 leading-snug">
+                              ⚠️ {warn}
+                            </p>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   );
                 })
@@ -765,13 +1084,13 @@ export default function MarcacionesReader() {
               <div className="pt-2 space-y-3">
                 <button 
                   onClick={handleSyncToOfficial} 
-                  disabled={isProcessing || selectedResultDates.length === 0} 
+                  disabled={isProcessing || syncableSelectedCount === 0} 
                   className="w-full py-4 rounded-2xl font-black text-xs uppercase tracking-widest shadow-lg transition-transform active:scale-95 bg-zinc-900 hover:bg-black text-white dark:bg-zinc-100 dark:text-black dark:hover:bg-white disabled:opacity-50 flex items-center justify-center gap-2"
                 >
                   {isProcessing ? (
                     <><span className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" /> Sincronizando...</>
                   ) : (
-                    `Sincronizar (${selectedResultDates.length})`
+                    `Sincronizar Válidos (${syncableSelectedCount})`
                   )}
                 </button>
 
@@ -781,12 +1100,12 @@ export default function MarcacionesReader() {
                     disabled={selectedResultDates.length === 0}
                     className="py-2 px-4 rounded-xl font-bold text-[10px] uppercase tracking-wider transition-all border border-zinc-200 dark:border-zinc-800 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 hover:text-zinc-800 dark:hover:text-zinc-200 disabled:opacity-40 flex items-center gap-1.5"
                   >
-                    📋 Copiar Novedades
+                    📋 Copiar Novedades ({selectedResultDates.length})
                   </button>
                 </div>
 
                 <p className="text-[9px] font-bold text-zinc-400 text-center">
-                  Sincroniza los turnos seleccionados con las marcaciones oficiales o copia los registros desfasados al portapapeles.
+                  Sincroniza los turnos completos seleccionados o copia cualquier novedad (incluidas las incompletas) para reportarlas.
                 </p>
               </div>
             )}
