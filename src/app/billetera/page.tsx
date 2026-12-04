@@ -767,6 +767,10 @@ export default function BilleteraPage() {
     if (!editingCat || !editCatName.trim() || !user) return hapticError();
     const cleanIcon = editCatIcon.trim() || "📌";
     const cleanLabel = editCatName.trim();
+    const oldLabel = editingCat.label;
+    const oldIcon = editingCat.icon;
+
+    const validTypes = txModalType === "INCOME" ? ["INCOME"] : ["EXPENSE", "WITHDRAW_POCKET"];
 
     try {
       if (editingCat.isCustom) {
@@ -783,6 +787,33 @@ export default function BilleteraPage() {
         try { localStorage.setItem("mc_wallet_cat_overrides", JSON.stringify(nextOverrides)); } catch (e) {}
         await setDoc(doc(db, "wallet_settings", user.id), { catOverrides: nextOverrides }, { merge: true });
       }
+
+      if (oldLabel !== cleanLabel || oldIcon !== cleanIcon) {
+        const txsToUpdate = transactions.filter(
+          t => validTypes.includes(t.type) && t.category === oldLabel
+        );
+        const recurringToUpdate = recurringConfigs.filter(
+          r => validTypes.includes(r.type) && r.category === oldLabel
+        );
+
+        const updates: { ref: any; data: any }[] = [
+          ...txsToUpdate.map(t => ({
+            ref: doc(db, "wallet_transactions", t.id),
+            data: { category: cleanLabel, icon: cleanIcon },
+          })),
+          ...recurringToUpdate.map(r => ({
+            ref: doc(db, "wallet_recurring", r.id),
+            data: { category: cleanLabel, icon: cleanIcon },
+          })),
+        ];
+
+        for (let i = 0; i < updates.length; i += 450) {
+          const batch = writeBatch(db);
+          updates.slice(i, i + 450).forEach(u => batch.update(u.ref, u.data));
+          await batch.commit();
+        }
+      }
+
       hapticSuccess();
       setEditingCat(null);
     } catch (e) {
